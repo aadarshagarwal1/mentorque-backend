@@ -12,8 +12,8 @@
     "db:seed": "node src/scripts/seed.js"
   },
   "dependencies": {
+    "@huggingface/inference": "^4.13.15",
     "@prisma/client": "^5.22.0",
-    "@huggingface/inference": "^2.8.1",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
