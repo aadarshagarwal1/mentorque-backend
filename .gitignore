@@ -23,3 +23,9 @@ build/
 
 # Prisma
 prisma/migrations/dev.db
+
+# Local DB
+prisma/dev.db
+
+# Test Script
+/test-recs.js
