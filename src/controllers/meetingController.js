@@ -8,9 +8,19 @@ export async function listMeetings(req, res, next) {
     if (from) where.startTime = { ...where.startTime, gte: new Date(from) };
     if (to) where.endTime = { ...where.endTime, lte: new Date(to) };
 
+    if (req.userRole === "USER") {
+      where.userId = req.userId;
+    } else if (req.userRole === "MENTOR") {
+      where.mentorId = req.userId;
+    }
+
     const meetings = await prisma.meeting.findMany({
       where,
-      include: { participants: true },
+      include: { 
+        participants: true,
+        user: { select: { name: true, email: true } },
+        mentor: { select: { name: true, email: true } }
+      },
       orderBy: { startTime: "asc" },
     });
     res.json(meetings);

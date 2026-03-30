@@ -34,6 +34,47 @@ export async function login(req, res, next) {
   }
 }
 
+export async function register(req, res, next) {
+  try {
+    const { name, email, password, role } = req.body;
+
+    if (!name?.trim() || !email?.trim() || !password) {
+      return res.status(400).json({ error: "Name, email and password are required" });
+    }
+
+    // Only allow USER and MENTOR self-registration
+    const allowedRoles = ["USER", "MENTOR"];
+    const userRole = allowedRoles.includes(role) ? role : "USER";
+
+    if (password.length < 6) {
+      return res.status(400).json({ error: "Password must be at least 6 characters" });
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { email: email.trim().toLowerCase() },
+    });
+    if (existing) {
+      return res.status(409).json({ error: "An account with this email already exists" });
+    }
+
+    const hashed = await bcrypt.hash(password, 10);
+    const user = await prisma.user.create({
+      data: {
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        password: hashed,
+        role: userRole,
+      },
+      select: { id: true, name: true, email: true, role: true, timezone: true, createdAt: true },
+    });
+
+    const token = createToken(user);
+    res.status(201).json({ user, token });
+  } catch (e) {
+    next(e);
+  }
+}
+
 export async function me(req, res, next) {
   try {
     const user = await prisma.user.findUnique({

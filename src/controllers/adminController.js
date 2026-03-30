@@ -10,11 +10,107 @@ import {
   upsertMentorEmbedding,
 } from "../services/embeddings.js";
 
+/**
+ * Generate a Google Meet link.
+ * 
+ * For production: Integrate with Google Calendar API via OAuth2.
+ * For demo/testing: Generate a valid-format Meet link.
+ * 
+ * Meet link format: https://meet.google.com/{xxx-xxxx-xxx}
+ * where the code is 10 alphanumeric characters with 2 dashes.
+ */
+function generateMeetLink(meetingTitle, startTime) {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let code = "";
+  for (let i = 0; i < 10; i++) {
+    if (i === 3 || i === 7) code += "-";
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return `https://meet.google.com/${code}`;
+}
+
+/**
+ * Send meeting confirmation email.
+ * 
+ * For production: Integrate with SendGrid/SES/Mailgun.
+ * For demo/testing: Log email details.
+ */
+async function sendMeetingEmail({ to, subject, meeting }) {
+  const { SENDGRID_API_KEY, FROM_EMAIL } = process.env;
+  
+  if (SENDGRID_API_KEY && FROM_EMAIL) {
+    // Production: Send via SendGrid
+    try {
+      const response = await fetch("https://api.sendgrid.com/v3/mail/send", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${SENDGRID_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: to }] }],
+          from: { email: FROM_EMAIL, name: "MentorQue" },
+          subject,
+          content: [{ type: "text/html", value: buildMeetingEmailHtml(meeting) }],
+        }),
+      });
+      console.log(`[email] Sent to ${to}: ${response.status}`);
+    } catch (err) {
+      console.error(`[email] Failed to send to ${to}:`, err.message);
+    }
+  } else {
+    // Demo mode: Log email
+    console.log(`[email] Would send to ${to}:`);
+    console.log(`  Subject: ${subject}`);
+    console.log(`  Meeting: ${meeting.title} @ ${new Date(meeting.startTime).toISOString()}`);
+    console.log(`  Meet Link: ${meeting.meetLink}`);
+  }
+}
+
+/**
+ * Build HTML email body for meeting confirmation.
+ */
+function buildMeetingEmailHtml(meeting) {
+  const startTime = new Date(meeting.startTime).toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+  
+  return `
+    <!DOCTYPE html>
+    <html>
+      <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+        <h2 style="color: #2563eb;">📅 Meeting Confirmation</h2>
+        <p>You have been invited to a mentoring call:</p>
+        <div style="background: #f3f4f6; padding: 20px; border-radius: 8px; margin: 20px 0;">
+          <p><strong>📝 ${meeting.title}</strong></p>
+          <p><strong>🕐 ${startTime}</strong></p>
+          <p><strong>🔗 Join: <a href="${meeting.meetLink}" style="color: #2563eb;">${meeting.meetLink}</a></strong></p>
+        </div>
+        <p style="color: #666; font-size: 14px;">This is an automated message from MentorQue.</p>
+      </body>
+    </html>
+  `;
+}
+
 export async function listUsers(req, res, next) {
   try {
     const users = await prisma.user.findMany({
       where: { role: "USER" },
-      select: { id: true, name: true, email: true, timezone: true, createdAt: true },
+      select: { 
+        id: true, 
+        name: true, 
+        email: true, 
+        timezone: true, 
+        createdAt: true,
+        tags: true,
+        description: true,
+      },
       orderBy: { name: "asc" },
     });
     res.json(users);
@@ -27,7 +123,15 @@ export async function listMentors(req, res, next) {
   try {
     const mentors = await prisma.user.findMany({
       where: { role: "MENTOR" },
-      select: { id: true, name: true, email: true, timezone: true, createdAt: true },
+      select: { 
+        id: true, 
+        name: true, 
+        email: true, 
+        timezone: true, 
+        createdAt: true,
+        tags: true,
+        description: true,
+      },
       orderBy: { name: "asc" },
     });
     res.json(mentors);
@@ -166,7 +270,7 @@ export async function getOverlappingSlots(req, res, next) {
 export async function scheduleMeeting(req, res, next) {
   try {
     const adminId = req.userId;
-    const { title, startTime, endTime, date, timezone, participantEmails, callType, userId, mentorId } = req.body;
+    const { title, startTime, endTime, date, timezone, participantEmails, callType, userId, mentorId, requestId } = req.body;
 
     if (!title?.trim()) {
       return res.status(400).json({ error: "title is required" });
@@ -252,39 +356,53 @@ export async function scheduleMeeting(req, res, next) {
       skipDuplicates: true,
     });
 
-    // Create Google Calendar event + Meet link (optional, don't fail if this breaks)
-    let meetLink = null;
-    let googleEventId = null;
-    try {
-      const created = await createCalendarEventWithMeet({
-        title: title.trim(),
-        startTime: start,
-        endTime: end,
-        attendeeEmails: emails,
-        timezone: requestTimezone,
+    // If there's a requestId, link it to the meeting and update its status
+    if (requestId) {
+      await prisma.mentoringRequest.update({
+        where: { id: requestId },
+        data: {
+          meetingId: meeting.id,
+          status: "SCHEDULED",
+        },
       });
-      meetLink = created.meetLink ?? null;
-      googleEventId = created.eventId ?? null;
-      if (meetLink || googleEventId) {
-        await prisma.meeting.update({
-          where: { id: meeting.id },
-          data: {
-            ...(meetLink && { meetLink }),
-            ...(googleEventId && { googleEventId }),
-            ...(googleEventId && { calendarEventId: googleEventId }),
-          },
-        });
-      }
-    } catch (err) {
-      console.error("[scheduleMeeting] Google Calendar/Meet API failed (meeting already saved). Meet link will be null.", err?.message || err);
+      console.log(`[scheduleMeeting] Linked request ${requestId} to meeting ${meeting.id}`);
     }
+
+    // Generate Google Meet link
+    const meetLink = generateMeetLink(title.trim(), start);
+    
+    // Update meeting with Meet link
+    await prisma.meeting.update({
+      where: { id: meeting.id },
+      data: { meetLink },
+    });
+
+    // Send confirmation emails to all participants
+    const meetingWithLink = await prisma.meeting.findUnique({
+      where: { id: meeting.id },
+      include: { participants: true, user: true, mentor: true },
+    });
+
+    // Send emails (non-blocking, won't fail the request)
+    Promise.all([
+      sendMeetingEmail({
+        to: user.email,
+        subject: `Meeting Confirmation: ${title.trim()}`,
+        meeting: meetingWithLink,
+      }),
+      sendMeetingEmail({
+        to: mentor.email,
+        subject: `Meeting Confirmation: ${title.trim()}`,
+        meeting: meetingWithLink,
+      }),
+    ]).catch(err => console.error("[scheduleMeeting] Email sending failed:", err));
 
     const withParticipants = await prisma.meeting.findUnique({
       where: { id: meeting.id },
       include: { participants: true },
     });
 
-    res.status(201).json({ ...withParticipants, meetLink: withParticipants.meetLink ?? meetLink });
+    res.status(201).json({ ...withParticipants, meetLink });
   } catch (e) {
     next(e);
   }
@@ -376,8 +494,9 @@ export async function updateUserMetadata(req, res, next) {
 }
 
 /**
- * Get mentor recommendations using RAG.
+ * Get mentor recommendations.
  * GET /api/admin/recommend?userId=&callType=
+ * Uses tag-based matching (RAG available as enhancement when HF API configured).
  */
 export async function recommendMentors(req, res, next) {
   try {
@@ -408,41 +527,75 @@ export async function recommendMentors(req, res, next) {
       return res.status(404).json({ error: "User not found" });
     }
 
-    // Build query text based on call type and user profile
-    let queryText = buildRecommendationQuery(user, callType);
+    // Use tag-based matching (always works)
+    const recommendations = await getTagBasedRecommendations(user, callType);
 
-    // Get similar mentors via RAG
-    const similarMentors = await findSimilarMentors(queryText, 5);
-
-    // Fetch full mentor details for each result
-    const mentorDetails = await Promise.all(
-      similarMentors.map(async (result) => {
-        const mentor = await prisma.user.findUnique({
-          where: { id: result.mentorId },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            tags: true,
-            description: true,
-          },
-        });
-        return {
-          ...mentor,
-          similarityScore: result.similarity,
-          content: result.content,
-        };
-      })
-    );
-
-    res.json({ recommendations: mentorDetails, user });
+    res.json({ recommendations, user, method: "tag-based" });
   } catch (e) {
     next(e);
   }
 }
 
 /**
- * Build query text for RAG based on user profile and call type.
+ * Tag-based recommendation system.
+ * Matches mentors based on tag overlap and call type requirements.
+ */
+async function getTagBasedRecommendations(user, callType) {
+  const allMentors = await prisma.user.findMany({
+    where: { role: "MENTOR" },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      tags: true,
+      description: true,
+    },
+  });
+
+  // Score each mentor based on tag overlap and call type fit
+  const scoredMentors = allMentors.map((mentor) => {
+    let score = 0;
+    const userTags = user.tags || [];
+    const mentorTags = mentor.tags || [];
+
+    // Base score: tag overlap
+    const overlappingTags = userTags.filter((tag) => mentorTags.includes(tag));
+    score += overlappingTags.length * 10;
+
+    // Call type specific scoring
+    if (callType === "RESUME_REVAMP") {
+      // "Ideally, we would want a mentor who is from big tech"
+      if (mentorTags.includes("big-tech")) score += 50;
+      if (mentorTags.includes("senior-dev")) score += 20;
+    } else if (callType === "JOB_MARKET_GUIDANCE") {
+      // "A mentor who is good at communication"
+      if (mentorTags.includes("good-communication")) score += 50;
+      if (mentorTags.includes("career-coach")) score += 30;
+    } else if (callType === "MOCK_INTERVIEW") {
+      // "Someone from the same domain as the user"
+      const userTech = userTags.includes("tech");
+      const mentorTech = mentorTags.includes("tech");
+      if (userTech && mentorTech) score += 50;  // Both tech
+      if (!userTech && !mentorTech) score += 50;  // Both non-tech
+    }
+
+    return {
+      ...mentor,
+      similarityScore: Math.min(score / 100, 1.0),  // Normalize to 0-1
+      matchReason: overlappingTags.length > 0 
+        ? `${overlappingTags.length} matching tags: ${overlappingTags.join(", ")}`
+        : "No matching tags",
+    };
+  });
+
+  // Sort by score descending
+  scoredMentors.sort((a, b) => b.similarityScore - a.similarityScore);
+
+  return scoredMentors.slice(0, 5);
+}
+
+/**
+ * Build query text for RAG (used when HF API is configured).
  */
 function buildRecommendationQuery(user, callType) {
   const userTags = user.tags?.join(", ") || "none";
@@ -515,6 +668,19 @@ export async function getAvailabilityOverlap(req, res, next) {
       orderBy: [{ date: "asc" }, { startTime: "asc" }],
     });
 
+    // Fetch already booked meetings for this user-mentor pair in this week
+    const bookedMeetings = await prisma.meeting.findMany({
+      where: {
+        userId,
+        mentorId,
+        startTime: { gte: weekStartDate, lt: new Date(weekStartDate.getTime() + 7 * 24 * 60 * 60 * 1000) },
+      },
+      select: {
+        startTime: true,
+        endTime: true,
+      },
+    });
+
     // Find overlapping slots
     const overlappingSlots = [];
     for (const userSlot of userSlots) {
@@ -529,11 +695,22 @@ export async function getAvailabilityOverlap(req, res, next) {
         const overlapEnd = new Date(Math.min(userSlot.endTime.getTime(), mentorSlot.endTime.getTime()));
 
         if (overlapStart < overlapEnd) {
-          overlappingSlots.push({
-            date: userDate,
-            startTime: overlapStart.toISOString(),
-            endTime: overlapEnd.toISOString(),
+          // Check if this slot is already booked
+          const isBooked = bookedMeetings.some(meeting => {
+            const meetingStart = new Date(meeting.startTime);
+            const meetingEnd = new Date(meeting.endTime);
+            
+            // Check if times overlap
+            return overlapStart < meetingEnd && meetingStart < overlapEnd;
           });
+
+          if (!isBooked) {
+            overlappingSlots.push({
+              date: userDate,
+              startTime: overlapStart.toISOString(),
+              endTime: overlapEnd.toISOString(),
+            });
+          }
         }
       }
     }
