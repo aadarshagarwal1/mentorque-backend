@@ -19,6 +19,14 @@ enum CallType {
   MOCK_INTERVIEW
 }
 
+enum RequestStatus {
+  PENDING
+  MATCHED
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+}
+
 model User {
   id                 String   @id @default(uuid())
   name               String
@@ -37,13 +45,14 @@ model User {
   menteeMeetings       Meeting[]      @relation("UserMeetings")
   mentorMeetings       Meeting[]      @relation("MentorMeetings")
   embedding            MentorEmbedding?
+  requests             MentoringRequest[]
 }
 
 model MentorEmbedding {
   id        String   @id @default(uuid())
   mentorId  String   @unique @map("mentor_id")
-  embedding Unsupported("vector(384)")
   content   String
+  embedding String?  // Store as JSON array for SQLite
   updatedAt DateTime @default(now()) @map("updated_at")
 
   mentor User @relation(fields: [mentorId], references: [id], onDelete: Cascade)
@@ -94,6 +103,7 @@ model Meeting {
   user         User                 @relation("UserMeetings", fields: [userId], references: [id], onDelete: Cascade)
   mentor       User                 @relation("MentorMeetings", fields: [mentorId], references: [id], onDelete: Cascade)
   participants MeetingParticipant[]
+  request      MentoringRequest?
 }
 
 model MeetingParticipant {
@@ -105,4 +115,23 @@ model MeetingParticipant {
 
   @@unique([meetingId, email])
   @@map("meeting_participants")
+}
+
+model MentoringRequest {
+  id          String        @id @default(uuid())
+  userId      String        @map("user_id")
+  callType    CallType      @map("call_type")
+  status      RequestStatus @default(PENDING)
+  notes       String?       @db.Text
+  meetingId   String?       @unique @map("meeting_id")
+  createdAt   DateTime      @default(now()) @map("created_at")
+  updatedAt   DateTime      @updatedAt @map("updated_at")
+
+  user    User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  meeting Meeting? @relation(fields: [meetingId], references: [id])
+
+  @@index([userId], map: "requests_user_id_idx")
+  @@index([status], map: "requests_status_idx")
+  @@index([callType], map: "requests_call_type_idx")
+  @@map("mentoring_requests")
 }
