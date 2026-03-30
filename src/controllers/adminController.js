@@ -3,7 +3,6 @@ import { DateTime } from "luxon";
 import { prisma } from "../lib/prisma.js";
 import { v4 as uuidv4 } from "uuid";
 import { isPastTime } from "../utils/time.js";
-import { createCalendarEventWithMeet } from "../services/googleCalendar.js";
 
 export async function listUsers(req, res, next) {
   try {
