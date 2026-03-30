@@ -13,6 +13,12 @@ enum Role {
   ADMIN
 }
 
+enum CallType {
+  RESUME_REVAMP
+  JOB_MARKET_GUIDANCE
+  MOCK_INTERVIEW
+}
+
 model User {
   id                 String   @id @default(uuid())
   name               String
@@ -20,12 +26,29 @@ model User {
   password           String
   role               Role     @default(USER)
   timezone           String   @default("UTC")
+  tags               String[] @default([])
+  description        String?
   googleRefreshToken String?  @map("google_refresh_token")
   createdAt          DateTime @default(now()) @map("created_at")
 
   availabilityAsUser   Availability[] @relation("UserAvailability")
   availabilityAsMentor Availability[] @relation("MentorAvailability")
   meetingsAsAdmin      Meeting[]      @relation("AdminMeetings")
+  menteeMeetings       Meeting[]      @relation("UserMeetings")
+  mentorMeetings       Meeting[]      @relation("MentorMeetings")
+  embedding            MentorEmbedding?
+}
+
+model MentorEmbedding {
+  id        String   @id @default(uuid())
+  mentorId  String   @unique @map("mentor_id")
+  embedding Unsupported("vector(384)")
+  content   String
+  updatedAt DateTime @default(now()) @map("updated_at")
+
+  mentor User @relation(fields: [mentorId], references: [id], onDelete: Cascade)
+
+  @@map("mentor_embeddings")
 }
 
 model Availability {
@@ -56,6 +79,9 @@ model Availability {
 model Meeting {
   id              String   @id @default(uuid())
   adminId         String   @map("admin_id")
+  userId          String   @map("user_id")
+  mentorId        String   @map("mentor_id")
+  callType        CallType @map("call_type")
   title           String
   startTime       DateTime @map("start_time")
   endTime         DateTime @map("end_time")
@@ -65,6 +91,8 @@ model Meeting {
   createdAt       DateTime @default(now()) @map("created_at")
 
   admin        User                 @relation("AdminMeetings", fields: [adminId], references: [id], onDelete: Cascade)
+  user         User                 @relation("UserMeetings", fields: [userId], references: [id], onDelete: Cascade)
+  mentor       User                 @relation("MentorMeetings", fields: [mentorId], references: [id], onDelete: Cascade)
   participants MeetingParticipant[]
 }
 
