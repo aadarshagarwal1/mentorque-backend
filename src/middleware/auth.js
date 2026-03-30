@@ -3,60 +3,25 @@ import { prisma } from "../lib/prisma.js";
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) throw new Error("JWT_SECRET is required");
-// Must match Mentorque platform JWT_SECRET (used for sso-token and admin/mentor JWTs)
-const MAIN_SITE_JWT_SECRET =
-  process.env.MAIN_SITE_JWT_SECRET || "your-secret-key-change-in-production";
 
-function getDecodedToken(token) {
-  const isPlatformShape = (() => {
-    try {
-      const payload = jwt.decode(token);
-      return payload && typeof payload === "object" && "id" in payload && !("userId" in payload);
-    } catch {
-      return false;
-    }
-  })();
-
-  console.log("[auth] isPlatformShape:", isPlatformShape);
-
-  if (isPlatformShape && MAIN_SITE_JWT_SECRET) {
-    try {
-      const result = jwt.verify(token, MAIN_SITE_JWT_SECRET);
-      console.log("[auth] Verified with MAIN_SITE_JWT_SECRET ✓");
-      return result;
-    } catch (e1) {
-      console.error("[auth] MAIN_SITE_JWT_SECRET verify failed:", e1.message);
-      try {
-        const result = jwt.verify(token, JWT_SECRET);
-        console.log("[auth] Verified with JWT_SECRET ✓");
-        return result;
-      } catch (e2) {
-        console.error("[auth] JWT_SECRET verify failed:", e2.message);
-        return null;
-      }
-    }
-  }
-
+/**
+ * Verify JWT token using single JWT_SECRET.
+ * Returns decoded payload or null if invalid.
+ */
+function verifyToken(token) {
   try {
-    const result = jwt.verify(token, JWT_SECRET);
-    console.log("[auth] Verified with JWT_SECRET (non-platform shape) ✓");
-    return result;
-  } catch (e1) {
-    console.error("[auth] JWT_SECRET verify failed:", e1.message);
-    if (MAIN_SITE_JWT_SECRET) {
-      try {
-        const result = jwt.verify(token, MAIN_SITE_JWT_SECRET);
-        console.log("[auth] Verified with MAIN_SITE_JWT_SECRET (fallback) ✓");
-        return result;
-      } catch (e2) {
-        console.error("[auth] MAIN_SITE_JWT_SECRET fallback verify failed:", e2.message);
-        return null;
-      }
-    }
+    const decoded = jwt.verify(token, JWT_SECRET);
+    return decoded;
+  } catch (e) {
+    console.error("[auth] JWT verify failed:", e.message);
     return null;
   }
 }
 
+/**
+ * Map token role to application role.
+ * Supports both new schema (role field) and legacy (isAdmin).
+ */
 function roleFromDecoded(decoded) {
   if (decoded.role === "USER" || decoded.role === "MENTOR" || decoded.role === "ADMIN") {
     return decoded.role;
@@ -64,6 +29,10 @@ function roleFromDecoded(decoded) {
   return decoded.isAdmin ? "ADMIN" : "MENTOR";
 }
 
+/**
+ * Authenticate middleware - validates JWT and loads user.
+ * Returns 401 if no token or invalid. Returns 401 if user not found in DB.
+ */
 export async function authenticate(req, res, next) {
   const authHeader = req.headers.authorization;
   const token = authHeader?.startsWith("Bearer ")
@@ -74,45 +43,24 @@ export async function authenticate(req, res, next) {
     return res.status(401).json({ error: "Authentication required" });
   }
 
-  console.log("[auth] Verifying token, prefix:", token?.slice(0, 20));
-
-  const decoded = getDecodedToken(token);
+  const decoded = verifyToken(token);
   if (!decoded) {
-    console.error("[auth] All verification attempts failed for token prefix:", token?.slice(0, 20));
     return res.status(401).json({ error: "Invalid or expired token" });
   }
 
   const email = (decoded.email || "").trim().toLowerCase();
   const role = roleFromDecoded(decoded);
-  const idFromToken = decoded.userId || decoded.id;
-
-  console.log("[auth] Decoded email:", email, "role:", role);
 
   if (!email) {
     return res.status(401).json({ error: "Invalid token: missing email" });
   }
 
-  let user = await prisma.user.findUnique({
+  const user = await prisma.user.findUnique({
     where: { email },
   });
 
-  if (user) {
-    if (user.role !== role) {
-      user = await prisma.user.update({
-        where: { id: user.id },
-        data: { role },
-      });
-    }
-  } else {
-    user = await prisma.user.create({
-      data: {
-        id: idFromToken,
-        email,
-        name: decoded.name || decoded.email || "SSO User",
-        role,
-        password: "SSO_USER_NO_PASSWORD",
-      },
-    });
+  if (!user) {
+    return res.status(401).json({ error: "User not found. Please contact admin to create your account." });
   }
 
   req.userId = user.id;
@@ -141,38 +89,15 @@ export async function optionalAuth(req, res, next) {
   const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : req.cookies?.token;
   if (!token) return next();
   try {
-    const decoded = getDecodedToken(token);
+    const decoded = verifyToken(token);
     if (!decoded) return next();
     const email = (decoded.email || "").trim().toLowerCase();
     if (!email) return next();
-    const role = roleFromDecoded(decoded);
     const user = await prisma.user.findUnique({ where: { email } });
-    if (user && user.role === role) {
+    if (user) {
       req.userId = user.id;
       req.userRole = user.role;
       req.userEmail = user.email;
-    } else if (!user) {
-      const idFromToken = decoded.userId || decoded.id;
-      const newUser = await prisma.user.create({
-        data: {
-          id: idFromToken,
-          email,
-          name: decoded.name || decoded.email || "SSO User",
-          role,
-          password: "SSO_USER_NO_PASSWORD",
-        },
-      });
-      req.userId = newUser.id;
-      req.userRole = newUser.role;
-      req.userEmail = newUser.email;
-    } else {
-      const updated = await prisma.user.update({
-        where: { id: user.id },
-        data: { role },
-      });
-      req.userId = updated.id;
-      req.userRole = updated.role;
-      req.userEmail = updated.email;
     }
   } catch {
     // ignore
