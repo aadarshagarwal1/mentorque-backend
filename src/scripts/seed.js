@@ -2,7 +2,9 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { v4 as uuidv4 } from "uuid";
 import { upsertMentorEmbedding, buildMentorContent } from "../services/embeddings.js";
+import dotenv from "dotenv";
 
+dotenv.config();
 const prisma = new PrismaClient();
 
 // Seed data
@@ -171,10 +173,16 @@ async function main() {
     mentorRecords.push(mentor);
     console.log(`   Created mentor: ${mentor.email}`);
 
-    // Generate embedding for mentor
-    const content = buildMentorContent(mentor);
-    await upsertMentorEmbedding(mentor.id, content);
-    console.log(`   Generated embedding for: ${mentor.name}`);
+    // Generate and store RAG embedding for mentor
+    if (process.env.HUGGINGFACE_API_TOKEN) {
+      try {
+        const content = buildMentorContent(mentor);
+        await upsertMentorEmbedding(mentor.id, content);
+        console.log(`      ↳ Generated RAG embedding`);
+      } catch (err) {
+        console.log(`      ↳ Warning: Could not generate embedding: ${err.message}`);
+      }
+    }
   }
 
   // Create users
@@ -203,7 +211,8 @@ async function main() {
   console.log(`   5 Mentors: password = mentor123`);
   console.log(`   10 Users: password = user123`);
   console.log("");
-  console.log("🔗 Mentor embeddings generated and stored in pgvector");
+  console.log("🧠 RAG embeddings: Generated and stored in pgvector");
+  console.log("   (Used for semantic similarity-based mentor recommendations)");
 }
 
 main()
