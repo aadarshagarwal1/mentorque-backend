@@ -7,6 +7,7 @@ import { availabilityRoutes } from "./routes/availability.js";
 import { meetingRoutes } from "./routes/meeting.js";
 import { adminRoutes } from "./routes/admin.js";
 import { userRoutes } from "./routes/users.js";
+import { requestRoutes } from "./routes/request.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 
 const app = express();
@@ -34,6 +35,7 @@ app.use("/api/availability", availabilityRoutes);
 app.use("/api/meetings", meetingRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/users", userRoutes);
+app.use("/api/requests", requestRoutes);
 
 app.get("/health", (_, res) => res.json({ ok: true }));
 
